@@ -94,6 +94,18 @@ fn theme() -> Theme {
 }
 
 pub fn main() -> iced::Result {
+    // On Windows, keep wgpu off its OpenGL backend. Enumerating GL spins up hidden WGL/driver
+    // windows ("wgpu Device Class", "NVOpenGLPbuffer") on threads that never pump messages; a
+    // system-wide broadcast that waits on every window-owning thread — a hotkey keyboard-layout
+    // switch, a theme or display change — then hangs on them and freezes the whole app (see
+    // Raymond Chen, "The case of the hang when the user changed keyboard layouts"). DX12 needs no
+    // such window and covers DX11-class hardware. An explicit WGPU_BACKEND override still wins.
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // SAFETY: first statement in `main`, before any other thread starts or reads the environment.
+        unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
+    }
+
     let paths = paths::Paths::resolve();
     let (receiver, file_log) = log::setup(paths.log_dir.clone());
     paths.ensure();

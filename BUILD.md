@@ -51,10 +51,14 @@ So a full local build is: run `build.sh`/`build.cmd` once, then any packager. Ru
 packager without a built binary and it fails. App icons are generated from
 `assets/eso-addons-manager.svg` by `./icons.sh` into the committed `icons/`.
 
-On Windows, `litehtml-sys` 0.2.5 does not build with MSVC as published, so
-`patches/cargo-patched.ps1` copies it to `target/patched/`, applies
-`patches/litehtml-sys-0.2.5-msvc.patch` and runs Cargo with that copy, restoring
-`Cargo.lock` afterwards. Use it in place of `cargo` there, for example:
+On Windows, `patches/cargo-patched.ps1` applies the crate patches in `patches/`
+before building: for each patched crate it copies the cached source to
+`target/patched/`, applies `patches/<crate>-<version>-*.patch` and runs Cargo with
+that copy, restoring `Cargo.lock` afterwards. Two patches are carried — `litehtml-sys`
+(0.2.5 does not build with MSVC as published) and `iced_widget` (disable the platform
+IME, which on a non-Latin active layout makes text fields beep and swallow the
+layout-switch hotkey; drop it when iced fixes this upstream).
+Use it in place of `cargo` there, for example:
 
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -File patches\cargo-patched.ps1 run

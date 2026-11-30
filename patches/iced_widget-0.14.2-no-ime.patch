@@ -1,0 +1,42 @@
+diff --git a/src/text_editor.rs b/src/text_editor.rs
+index ceddb89..8a2e72c 100644
+--- a/src/text_editor.rs
++++ b/src/text_editor.rs
+@@ -336,12 +336,16 @@ where
+         self
+     }
+ 
++    #[allow(unused, unreachable_code)]
+     fn input_method<'b>(
+         &self,
+         state: &'b State<Highlighter>,
+         renderer: &Renderer,
+         layout: Layout<'_>,
+     ) -> InputMethod<&'b str> {
++        // Disable the platform IME: on Windows a non-Latin active layout makes
++        // the focused field beep and swallow the layout-switch hotkey. Drop when iced fixes this upstream.
++        return InputMethod::Disabled;
+         let Some(Focus {
+             is_window_focused: true,
+             ..
+diff --git a/src/text_input.rs b/src/text_input.rs
+index 9c80dfd..54139c5 100644
+--- a/src/text_input.rs
++++ b/src/text_input.rs
+@@ -390,12 +390,16 @@ where
+         }
+     }
+ 
++    #[allow(unused, unreachable_code)]
+     fn input_method<'b>(
+         &self,
+         state: &'b State<Renderer::Paragraph>,
+         layout: Layout<'_>,
+         value: &Value,
+     ) -> InputMethod<&'b str> {
++        // Disable the platform IME: on Windows a non-Latin active layout makes
++        // the focused field beep and swallow the layout-switch hotkey. Drop when iced fixes this upstream.
++        return InputMethod::Disabled;
+         let Some(Focus {
+             is_window_focused: true,
+             ..
