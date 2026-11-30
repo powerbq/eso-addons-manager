@@ -1,9 +1,12 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
+use rayon::prelude::*;
 use zip::ZipArchive;
 
 use super::{Action, Error, Event, Failure, Plan};
@@ -550,15 +553,7 @@ fn compare(
 ) -> Result<Vec<Action>, Error> {
     let mut archives = sources
         .iter()
-        .map(|source| {
-            File::open(&source.path)
-                .map_err(deps::Error::from)
-                .and_then(|file| ZipArchive::new(file).map_err(deps::Error::from))
-                .map_err(|error| Error::Archive {
-                    path: source.path.clone(),
-                    error,
-                })
-        })
+        .map(|source| open_archive(&source.path))
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut files: BTreeMap<String, SourceFile> = BTreeMap::new();
@@ -636,43 +631,92 @@ fn compare(
             .map(|path| Action::CreateDirectory(path.clone())),
     );
 
-    for (path, file) in &files {
-        // A patched file is compared against `patch(zip)`, not the raw zip, so its on-disk size no
-        // longer matches `file.size` (the zip's uncompressed size) — the size shortcut is skipped and
-        // the patched bytes are compared directly.
-        let patch = patches.matches(path);
-        let replace = match existing.get(path) {
-            Some(Existing::File(size)) => {
-                let patched = patch.then_some((patches, path.as_str()));
-                let unchanged = (patch || *size == file.size)
-                    && !differs(
-                        &mut archives[file.source],
-                        file.entry,
-                        patched,
-                        &target.join(path),
-                    )
-                    .map_err(|error| Error::Archive {
-                        path: sources[file.source].path.clone(),
-                        error,
-                    })?;
-                if unchanged {
-                    continue;
-                }
-                true
-            }
-            _ => false,
-        };
+    // The content comparison is the sync's hot path: for every file whose on-disk size matches the
+    // zip's, `differs` decompresses the entry and reads the target file in full. Run it across rayon's
+    // pool. `differs` needs `&mut ZipArchive`, which can't be shared, so each worker keeps its own
+    // lazily-opened handle per source (opened at most once per source per worker, then reused). The
+    // archives opened for the entry scan above are no longer needed here.
+    drop(archives);
 
-        actions.push(Action::WriteFile {
-            path: path.clone(),
-            source: file.source,
-            entry: file.entry,
-            replace,
-            patch,
-        });
-    }
+    // Feed the files largest-first (longest-processing-time): a single big file is one indivisible
+    // task, so starting the big ones early keeps them from becoming the tail while the small ones are
+    // still being stolen. The resulting writes are re-sorted by path below so the plan stays identical
+    // to a sequential run.
+    let mut ordered: Vec<(&String, &SourceFile)> = files.iter().collect();
+    ordered.sort_by_key(|a| std::cmp::Reverse(a.1.size));
+
+    let compare_started = Instant::now();
+    let mut writes = ordered
+        .par_iter()
+        .map_init(
+            HashMap::<usize, ZipArchive<File>>::new,
+            |handles, &(path, file)| -> Result<Option<Action>, Error> {
+                // A patched file is compared against `patch(zip)`, not the raw zip, so its on-disk size
+                // no longer matches `file.size` (the zip's uncompressed size) — the size shortcut is
+                // skipped and the patched bytes are compared directly.
+                let patch = patches.matches(path);
+                let replace = match existing.get(path.as_str()) {
+                    Some(Existing::File(size)) => {
+                        if patch || *size == file.size {
+                            if let Entry::Vacant(slot) = handles.entry(file.source) {
+                                slot.insert(open_archive(&sources[file.source].path)?);
+                            }
+                            let archive = handles.get_mut(&file.source).expect("just inserted");
+                            let patched = patch.then_some((patches, path.as_str()));
+                            let changed = differs(archive, file.entry, patched, &target.join(path))
+                                .map_err(|error| Error::Archive {
+                                    path: sources[file.source].path.clone(),
+                                    error,
+                                })?;
+                            if !changed {
+                                return Ok(None);
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+
+                Ok(Some(Action::WriteFile {
+                    path: path.clone(),
+                    source: file.source,
+                    entry: file.entry,
+                    replace,
+                    patch,
+                }))
+            },
+        )
+        .collect::<Result<Vec<Option<Action>>, Error>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<Action>>();
+    tracing::debug!(
+        "compared {} files against the target in {:?}",
+        ordered.len(),
+        compare_started.elapsed()
+    );
+
+    writes.sort_by(|a, b| write_path(a).cmp(write_path(b)));
+    actions.extend(writes);
 
     Ok(actions)
+}
+
+fn open_archive(path: &Path) -> Result<ZipArchive<File>, Error> {
+    File::open(path)
+        .map_err(deps::Error::from)
+        .and_then(|file| ZipArchive::new(file).map_err(deps::Error::from))
+        .map_err(|error| Error::Archive {
+            path: path.to_owned(),
+            error,
+        })
+}
+
+fn write_path(action: &Action) -> &str {
+    match action {
+        Action::WriteFile { path, .. } => path,
+        _ => "",
+    }
 }
 
 fn ancestors(path: &str) -> impl Iterator<Item = String> + '_ {
