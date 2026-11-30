@@ -1668,6 +1668,7 @@ impl Manager {
 
         core_sync::record(catalogue, &mut self.config);
         core_sync::record_archives(plan, &mut self.index);
+        core_sync::record_links(plan, &mut self.index);
         if plan.is_applicable() {
             let pruned = core_sync::clean_config(plan, catalogue, &mut self.config);
             if !pruned.is_empty() {

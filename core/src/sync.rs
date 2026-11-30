@@ -11,7 +11,9 @@ use crate::cache::Archive;
 use crate::deps;
 
 pub use apply::apply;
-pub use cleanup::{Pruned, clean_archives, clean_cache, clean_config, record, record_archives};
+pub use cleanup::{
+    Pruned, clean_archives, clean_cache, clean_config, record, record_archives, record_links,
+};
 pub(crate) use plan::custom_archives;
 pub use plan::{Input, Source, plan};
 
@@ -44,6 +46,9 @@ pub struct Plan {
     pub sources: Vec<Source>,
     pub actions: Vec<Action>,
     pub archives: BTreeMap<String, Archive>,
+    // Description links fetched this run for addons that were not (re)downloaded, to fold into the
+    // cache index so later syncs read them without the network.
+    pub(crate) links: BTreeMap<String, Vec<u32>>,
     pub used: BTreeSet<String>,
     pub selected: BTreeSet<String>,
     pub unknown: Vec<String>,

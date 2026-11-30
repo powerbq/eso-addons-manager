@@ -78,7 +78,6 @@ pub fn plan(
         folders: HashMap::new(),
         source_of: HashMap::new(),
         required_by: HashMap::new(),
-        links: HashMap::new(),
         inspected_provides: HashMap::new(),
     };
     let mut plan = resolver.resolve()?;
@@ -163,7 +162,6 @@ struct Resolver<'a, F, L, E> {
     folders: HashMap<PathBuf, Vec<String>>,
     source_of: HashMap<String, usize>,
     required_by: HashMap<String, Vec<String>>,
-    links: HashMap<String, Vec<u32>>,
     inspected_provides: HashMap<String, Vec<String>>,
 }
 
@@ -426,12 +424,20 @@ where
     }
 
     fn links_of(&mut self, uid: &str) -> Vec<u32> {
-        if let Some(links) = self.links.get(uid) {
-            return links.clone();
+        if let Some(links) = self
+            .archives
+            .get(uid)
+            .and_then(|archive| archive.links.clone())
+        {
+            return links;
         }
 
+        // Not cached — a depender whose archive was not (re)downloaded this run. Fetch its links once
+        // and cache them (in the index clone for this run, and in `plan.links` so `finish_sync` writes
+        // them back) so later syncs read them without hitting the network.
         let links = (self.fetch_links)(uid).unwrap_or_default();
-        self.links.insert(uid.to_owned(), links.clone());
+        self.archives.entry(uid.to_owned()).or_default().links = Some(links.clone());
+        self.plan.links.insert(uid.to_owned(), links.clone());
         links
     }
 
@@ -827,6 +833,7 @@ mod tests {
             archive: Archive {
                 version: "1".to_owned(),
                 md5: md5_hex(bytes),
+                links: Some(Vec::new()),
             },
         }
     }
@@ -892,9 +899,16 @@ mod tests {
             &setup.input(catalogue, config),
             |uid, _| {
                 fetched.borrow_mut().push(uid.to_owned());
-                server.get(uid).map(|bytes| download(bytes)).ok_or_else(|| {
-                    cache::Error::Request(crate::api::Error::NotFound(uid.to_owned()))
-                })
+                server
+                    .get(uid)
+                    .map(|bytes| {
+                        let mut download = download(bytes);
+                        download.archive.links = Some(links.get(uid).cloned().unwrap_or_default());
+                        download
+                    })
+                    .ok_or_else(|| {
+                        cache::Error::Request(crate::api::Error::NotFound(uid.to_owned()))
+                    })
             },
             |uid| links.get(uid).cloned(),
             |_| None,

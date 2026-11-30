@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api;
 use crate::catalogue::Addon;
+use crate::store;
 
 pub const DIRECTORY: &str = "addons";
 pub const INDEX_FILE: &str = "index.json";
@@ -17,6 +18,8 @@ pub const INDEX_FILE: &str = "index.json";
 pub struct Archive {
     pub version: String,
     pub md5: String,
+    #[serde(default)]
+    pub(crate) links: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -143,11 +146,13 @@ pub async fn fetch(
         }
     };
 
+    let links = store::links(&details);
     Ok(Download {
         bytes,
         archive: Archive {
             version: details.version,
             md5: details.md5,
+            links: Some(links),
         },
     })
 }
@@ -210,6 +215,7 @@ mod tests {
         Archive {
             version: version.to_owned(),
             md5: md5.to_owned(),
+            links: None,
         }
     }
 
